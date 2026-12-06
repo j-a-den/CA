@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const cart = require('../models/cartModel');
 const bookings = require('../models/bookingModel');
 const { cents } = require('../helpers/serviceValidation');
+const paymentService = require('../services/paymentService');
 exports.availability = async (req, res) => {
   res.set('Cache-Control', 'no-store');
   try {
@@ -25,17 +26,26 @@ exports.submit = async (req, res) => {
   if (!draft || typeof req.body.token !== 'string' || draft.token !== req.body.token) throw new Error('Checkout expired. Reload checkout and try again.');
   const { dates, hours } = req.body;
   if (!dates || typeof dates !== 'object' || !hours || typeof hours !== 'object') throw new Error('Select a date and hour for every item.');
-  const ids = await bookings.checkout(req.session.user.id, draft.items.map(item => {
+  require('../config/stripe').getStripe();
+  const prepared = await bookings.checkout(req.session.user.id, draft.items.map(item => {
     const key = 'item_' + item.cart_id;
     if (typeof dates[key] !== 'string' || typeof hours[key] !== 'string') throw new Error('Select a date and hour for every item.');
     return { ...item, start_at: dates[key] + 'T' + hours[key] };
   }));
   delete req.session.checkoutDraft;
-  req.session.checkoutResult = ids;
-  res.redirect('/checkout/result');
+  req.session.checkoutPaymentId = prepared.paymentId;
+  // Save recovery information before the external API call or redirect.
+  await new Promise((resolve,reject)=>req.session.save(error=>error?reject(error):resolve()));
+  try {
+    const result = await paymentService.ensureSession(prepared.paymentId,req.session.user.id);
+    if (result.session?.status==='open' && result.session.url) return res.redirect(303,result.session.url);
+    res.redirect('/payments/'+prepared.paymentId);
+  } catch (error) {
+    console.error('Checkout initialization:',error.code || error.message);
+    req.flash('serviceNotice','Your appointments are saved but payment has not been confirmed. Resume through My Payments.');
+    res.redirect('/payments/'+prepared.paymentId);
+  }
 };
 exports.result = async (req, res) => {
-  const invoices = [];
-  for (const key of req.session.checkoutResult || []) { const invoice = await bookings.invoice(req.session.user.id, key); if (invoice) invoices.push(invoice); }
-  res.render('checkoutResult', { invoices });
+  res.redirect(req.session.checkoutPaymentId ? '/payments/'+req.session.checkoutPaymentId : '/payments');
 };

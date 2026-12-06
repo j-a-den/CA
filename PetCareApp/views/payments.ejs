@@ -1,0 +1,7 @@
+<%- include('partials/serviceHeader', { title:'My payments' }) %>
+<p>Pay securely by card using Stripe Checkout in test mode. Each payment can cover multiple appointments.</p>
+<% if (!payments.length) { %><p>No payment checkouts yet. <a href="/services">Browse services</a></p><% } else { %>
+<div class="table-responsive"><table class="table"><thead><tr><th>Payment</th><th>Appointments</th><th>Total (SGD)</th><th>Status</th><th>Paid at (Singapore time)</th><th>Details</th></tr></thead><tbody>
+<% for (const payment of payments) { %><tr><td>#<%= payment.payment_id %></td><td><%= payment.booking_count %></td><td>$<%= payment.amount %></td><td><%= payment.payment_status %></td><td><%= payment.payment_date || '-' %></td><td><a href="/payments/<%= payment.payment_id %>">View / resume</a></td></tr><% } %>
+</tbody></table></div><% } %>
+<%- include('partials/serviceFooter') %>

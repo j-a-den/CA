@@ -1,8 +1,9 @@
 const pool = require('../config/db').promise();
-const { id, appointment, overlaps } = require('../helpers/serviceValidation');
+const { id, cents, appointment, overlaps } = require('../helpers/serviceValidation');
 const { dayRange } = require('../helpers/reportingDate');
 async function checkout(userId, items) {
   if (!Array.isArray(items) || !items.length) throw new Error('Your checkout is empty.');
+  if (items.length > 100) throw new Error('A single card checkout supports at most 100 appointments.');
   const keys = items.map(item => id(item.cart_id));
   if (new Set(keys).size !== keys.length) throw new Error('Duplicate cart items.');
   const connection = await pool.getConnection();
@@ -25,30 +26,38 @@ async function checkout(userId, items) {
       if (!pets.length || !service || !service.is_active) throw new Error('A pet or service is no longer available. Review your cart.');
       if (String(service.cost) !== String(items[i].cost) || String(service.session_duration) !== String(items[i].duration)) throw new Error('A service price or duration changed. Reload checkout to review it.');
       const slot = appointment(items[i].start_at, service.session_duration);
+      if (new Date(slot.start.replace(' ','T')+'+08:00').getTime() < Date.now()+32*60000) throw new Error('Choose an appointment at least 32 minutes away to allow time for payment.');
       if (planned.some(other => overlaps(other, slot))) throw new Error('Selected appointments overlap. Please select another available time slot.');
       const [conflicts] = await connection.execute(`SELECT booking_id FROM service_booking WHERE status <> 'cancelled' AND start_at < ? AND end_at > ? FOR UPDATE`, [slot.end, slot.start]);
       if (conflicts.length) throw new Error('This time slot is no longer available. Please reload checkout and select another available time slot.');
       planned.push({ ...row, ...slot, price: service.cost });
     }
+    const total = planned.reduce((sum,row)=>sum+cents(row.price),0);
+    if (total < 50 || total > 99999999) throw new Error('Card checkout requires a total between $0.50 and $999,999.99.');
+    const [payment] = await connection.execute("INSERT INTO payments (amount,payment_method) VALUES (?,'card')", [(total/100).toFixed(2)]);
     const bookingIds = [];
     for (const row of planned) {
-      const [result] = await connection.execute(`INSERT INTO service_booking (user_id,pets_id,service_id,start_at,end_at,status,price) VALUES (?,?,?,?,?,'confirmed',?)`, [userId, row.pets_id, row.service_id, row.start, row.end, row.price]);
+      const [result] = await connection.execute(`INSERT INTO service_booking (user_id,pets_id,service_id,start_at,end_at,status,price,payment_id) VALUES (?,?,?,?,?,'pending',?,?)`, [userId, row.pets_id, row.service_id, row.start, row.end, row.price,payment.insertId]);
       bookingIds.push(result.insertId);
       await connection.execute('DELETE FROM cart WHERE cart_id=? AND user_id=?', [row.cart_id, userId]);
     }
     await connection.commit();
-    return bookingIds;
+    return { paymentId:payment.insertId, bookingIds };
   } catch (error) {
     await connection.rollback();
     throw error;
   } finally { connection.release(); }
 }
-const joined = `SELECT b.*, u.name AS customer_name, p.name AS pet_name, s.name AS service_name
-  FROM service_booking b JOIN users u ON u.id=b.user_id JOIN pets p ON p.id=b.pets_id JOIN services s ON s.id=b.service_id`;
-async function invoices(userId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=? ORDER BY b.created_at DESC,b.booking_id DESC', [userId]); return rows; }
-async function invoice(userId, bookingId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=? AND b.booking_id=?', [userId, id(bookingId)]); return rows[0]; }
+const joined = `SELECT b.*, u.name AS customer_name, p.name AS pet_name, s.name AS service_name,
+  pay.payment_status, pay.payment_date, pay.provider_reference, pay.payment_method
+  FROM service_booking b JOIN users u ON u.id=b.user_id JOIN pets p ON p.id=b.pets_id JOIN services s ON s.id=b.service_id
+  LEFT JOIN payments pay ON pay.payment_id=b.payment_id`;
+const invoiced = " AND (b.payment_id IS NULL OR (pay.payment_status IN ('paid','refunded') AND pay.payment_date IS NOT NULL))";
+async function invoices(userId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=?' + invoiced + ' ORDER BY b.created_at DESC,b.booking_id DESC', [userId]); return rows; }
+async function invoice(userId, bookingId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=? AND b.booking_id=?' + invoiced, [userId, id(bookingId)]); return rows[0]; }
 async function all(filters) {
   const where = [], params = [];
+  if (filters.revenue==='1') where.push("(b.payment_id IS NULL OR pay.payment_status='paid')");
   if (filters.status) {
     if (!['pending','confirmed','completed','cancelled'].includes(filters.status)) throw new Error('Invalid status filter.');
     where.push('b.status=?'); params.push(filters.status);
@@ -80,6 +89,10 @@ async function changeStatus(bookingId, status, expectedStatus) {
       await connection.commit();
       return false;
     }
+    if (booking.payment_id !== null) {
+      const [payments] = await connection.execute('SELECT payment_status FROM payments WHERE payment_id=? FOR UPDATE',[booking.payment_id]);
+      if (payments[0]?.payment_status !== 'paid') throw new Error('Unpaid bookings cannot be confirmed or completed manually. Close the entire unpaid checkout using its payment controls, or let the customer retry payment.');
+    }
     // Cancellation releases the shared time slot. Restoring it must not double-book.
     if (booking.status === 'cancelled' && status !== 'cancelled') {
       const [conflicts] = await connection.execute("SELECT booking_id FROM service_booking WHERE booking_id <> ? AND status <> 'cancelled' AND start_at < ? AND end_at > ? FOR UPDATE", [key, booking.end_at, booking.start_at]);
@@ -105,7 +118,7 @@ async function availability(date, duration) {
     let available = false;
     try {
       const slot = appointment(date + 'T' + time, duration);
-      available = !busy.some(other => overlaps(other, slot));
+      available = new Date(slot.start.replace(' ','T')+'+08:00').getTime() >= Date.now()+32*60000 && !busy.some(other => overlaps(other, slot));
     } catch (_) { /* Past times and appointments outside opening hours are unavailable. */ }
     slots.push({ time, available });
   }
@@ -115,7 +128,8 @@ async function dailyRevenue(date) {
   const { start, end } = dayRange(date);
   const [rows] = await pool.execute(`SELECT COUNT(*) AS completedCount,
     CAST(COALESCE(SUM(price), 0) AS DECIMAL(20,2)) AS totalRevenue
-    FROM service_booking WHERE status='completed' AND start_at >= ?${end ? ' AND start_at < ?' : ''}`,
+    FROM service_booking b LEFT JOIN payments p ON p.payment_id=b.payment_id
+    WHERE b.status='completed' AND (b.payment_id IS NULL OR p.payment_status='paid') AND b.start_at >= ?${end ? ' AND b.start_at < ?' : ''}`,
     end ? [start, end] : [start]);
   return rows[0];
 }

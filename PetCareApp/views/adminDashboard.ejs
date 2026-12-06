@@ -25,7 +25,7 @@
     </div>
     <section class="mt-4" aria-labelledby="revenue-heading">
       <h3 class="h4" id="revenue-heading">Completed-booking revenue</h3>
-      <p>Revenue is based on the appointment date in Singapore time. Payment is assumed to have been made. Only bookings currently marked completed are included.</p>
+      <p>Revenue is based on the appointment date in Singapore time. Only completed bookings with verified paid payments are included, together with legacy bookings whose payments were assumed made.</p>
       <form method="GET" action="/admin/dashboard" class="row g-2 align-items-end mb-3">
         <div class="col-sm-5 col-md-4">
           <label class="form-label" for="revenue-date">Appointment date (Singapore time)</label>
@@ -49,7 +49,7 @@
           </div></div></div>
         </div>
         <% if (revenue.completedCount === 0) { %><p>No completed bookings for this date.</p><% } %>
-        <a href="/admin/bookings?status=completed&amp;date=<%= selectedDate %>">View contributing bookings</a>
+        <a href="/admin/bookings?status=completed&amp;date=<%= selectedDate %>&amp;revenue=1">View contributing bookings</a>
         <p class="small text-muted mt-2">Totals reflect current booking statuses and saved booking prices. Changing a booking status can change a previous day's total.</p>
       <% } %>
     </section>

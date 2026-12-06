@@ -5,18 +5,40 @@ const path=require('node:path');
 const mysql=require('mysql2/promise');
 const database='petcare_test_'+process.pid+'_'+Date.now();
 process.env.DB_NAME=database;
+process.env.STRIPE_SECRET_KEY='sk_test_local_fixture';
+process.env.STRIPE_WEBHOOK_SECRET='whsec_local_fixture';
+process.env.APP_BASE_URL='http://localhost:3000';
 const pool=require('../config/db');
 const db=pool.promise();
 const cart=require('../models/cartModel');
 const services=require('../models/serviceModel');
 const bookings=require('../models/bookingModel');
-test('isolated MySQL checkout, invoice ownership, service archival and booking lifecycle',async()=>{
+test('isolated MySQL checkout, invoice ownership, service archival and booking lifecycle',async(t)=>{
+  const stripe=require('./helpers/fakeStripe')();
+  t.mock.method(require('../config/stripe'),'getStripe',()=>stripe);
+  const paymentService=require('../services/paymentService');
+  const payments=require('../models/paymentModel');
+  // Existing lifecycle scenarios use a verified-provider fixture to complete
+  // the newly required pending-payment stage before exercising legacy features.
+  async function paidCheckout(userId,items) {
+    const prepared=await bookings.checkout(userId,items);
+    const {session}=await paymentService.ensureSession(prepared.paymentId,userId);
+    stripe.succeed(session.id);
+    await paymentService.handleEvent(stripe.event('checkout.session.completed',session.id));
+    return prepared.bookingIds;
+  }
+  async function deliver(base,event) {
+    const payload=JSON.stringify(event);
+    const signature=stripe.webhooks.generateTestHeaderString({payload,secret:process.env.STRIPE_WEBHOOK_SECRET});
+    return fetch(base+'/webhooks/stripe',{method:'POST',headers:{'content-type':'application/json','stripe-signature':signature},body:payload});
+  }
   const config=pool.config.connectionConfig;
   const admin=await mysql.createConnection({host:config.host,user:config.user,password:config.password,multipleStatements:true});
   try {
     // Only the uniquely named test database is created/reset by this script.
     const sql=fs.readFileSync(path.join(__dirname,'../Petcare_CA1.sql'),'utf8').replaceAll('Petcare_CA1',database);
     await admin.query(sql);
+    await admin.query(fs.readFileSync(path.join(__dirname,'../Petcare_CA2.sql'),'utf8').replace('USE Petcare_CA1;','USE `'+database+'`;'));
     const [[zone]]=await db.query('SELECT @@session.time_zone AS tz');
     assert.equal(zone.tz,'+08:00');
     await services.save(null,{name:'Test grooming',description:'Care',cost:'25.10',session_duration:'60',is_active:'1'});
@@ -27,16 +49,16 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
     let items=await cart.list(2);
     const draft=(rows,start='2035-01-01T10:00')=>rows.map((row,i)=>({cart_id:row.cart_id,cost:row.cost,duration:row.session_duration,start_at:i===0?start:'2035-01-01T11:00'}));
     const invalid=draft(items); invalid[1].start_at='2035-01-01T10:30';
-    await assert.rejects(bookings.checkout(2,invalid),/whole hours/);
+    await assert.rejects(paidCheckout(2,invalid),/whole hours/);
     assert.equal((await cart.list(2)).length,2);
     assert.equal((await bookings.invoices(2)).length,0);
     // Force a failure after the first insert to prove transaction rollback.
     await admin.query(`USE \`${database}\`; CREATE TRIGGER fail_second_booking BEFORE INSERT ON service_booking FOR EACH ROW BEGIN IF NEW.start_at = '2035-01-01 11:00:00' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'Test insert failure'; END IF; END`);
-    await assert.rejects(bookings.checkout(2,draft(items)));
+    await assert.rejects(paidCheckout(2,draft(items)));
     assert.equal((await bookings.invoices(2)).length,0);
     assert.equal((await cart.list(2)).length,2);
     await admin.query('DROP TRIGGER fail_second_booking');
-    const submissions=await Promise.allSettled([bookings.checkout(2,draft(items)),bookings.checkout(2,draft(items))]);
+    const submissions=await Promise.allSettled([paidCheckout(2,draft(items)),paidCheckout(2,draft(items))]);
     assert.equal(submissions.filter(result=>result.status==='fulfilled').length,1);
     const ids=submissions.find(result=>result.status==='fulfilled').value;
     assert.equal(ids.length,2);
@@ -52,7 +74,7 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
     // Another customer's pet cannot take an occupied slot; failed checkout keeps their cart.
     await cart.add(3,3,service.id);
     const otherItems = await cart.list(3);
-    await assert.rejects(bookings.checkout(3,draft(otherItems)),/no longer available/);
+    await assert.rejects(paidCheckout(3,draft(otherItems)),/no longer available/);
     assert.equal((await cart.list(3)).length,1);
     // A longer appointment cannot start before and run into the booked interval.
     assert.equal((await bookings.availability('2035-01-01',90)).find(slot => slot.time === '09:00').available,false);
@@ -88,8 +110,8 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
     await cart.add(2,2,service.id);
     const raceItems = await cart.list(2);
     const race = await Promise.allSettled([
-      bookings.checkout(2,draft(raceItems,'2035-01-03T12:00')),
-      bookings.checkout(3,draft(otherItems,'2035-01-03T12:00'))
+      paidCheckout(2,draft(raceItems,'2035-01-03T12:00')),
+      paidCheckout(3,draft(otherItems,'2035-01-03T12:00'))
     ]);
     assert.equal(race.filter(result => result.status === 'fulfilled').length,1);
     for (const result of race) if (result.status === 'fulfilled') {
@@ -106,11 +128,11 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
     await cart.add(2,2,service.id);
     items=await cart.list(2);
     const stale=draft(items); stale[0].cost='25.10';
-    await assert.rejects(bookings.checkout(2,stale),/changed/);
+    await assert.rejects(paidCheckout(2,stale),/changed/);
     assert.equal((await cart.list(2)).length,1);
     assert.match(await services.remove(service.id),/archived/);
     assert.equal((await services.find(service.id)).is_active,0);
-    await assert.rejects(bookings.checkout(2,draft(items)),/available/);
+    await assert.rejects(paidCheckout(2,draft(items)),/available/);
     assert.equal((await bookings.invoices(2)).length,2);
     await services.save(null,{name:'Unused service',cost:'0',session_duration:'15',is_active:'1'});
     const unused=(await services.list())[0];
@@ -144,8 +166,16 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
       response=await get('/checkout/availability?date=2035-02-30&cartId='+row.cart_id);
       assert.equal(response.status,400);
       response=await post('/checkout',{_csrf:csrf,token,['dates[item_'+row.cart_id+']']:'2035-02-01',['hours[item_'+row.cart_id+']']:'10:00'});
-      assert.equal(response.status,302); assert.equal(response.headers.get('location'),'/checkout/result');
-      response=await get('/checkout/result'); html=await response.text(); assert.match(html,/considered paid/);
+      assert.equal(response.status,303); assert.ok(response.headers.get('location').startsWith('https://checkout.stripe.com/'));
+      const currentPayment=(await payments.list(2))[0];
+      const pending=await payments.get(currentPayment.payment_id,2);
+      assert.equal(pending.payment_status,'pending');
+      response=await get('/invoices/'+pending.bookings[0].booking_id); assert.equal(response.status,404);
+      stripe.succeed(currentPayment.provider_reference);
+      const completedEvent=stripe.event('checkout.session.completed',currentPayment.provider_reference);
+      response=await deliver(base,completedEvent); assert.equal(response.status,200);
+      response=await deliver(base,completedEvent); assert.equal(response.status,200);
+      response=await get('/payments/'+currentPayment.payment_id); html=await response.text(); assert.match(html,/Payment verified/);
       const invoicePath=html.match(/href="(\/invoices\/\d+)"/)[1];
       response=await get(invoicePath); assert.equal(response.status,200); assert.match(await response.text(),/10.20/);
       response=await post('/checkout',{_csrf:csrf,token,['dates[item_'+row.cart_id+']']:'2035-02-01',['hours[item_'+row.cart_id+']']:'10:00'}); assert.equal(response.status,400);
@@ -187,7 +217,7 @@ test('isolated MySQL checkout, invoice ownership, service archival and booking l
       response=await adminPost({current_status:'cancelled',status:'cancelled'});
       assert.equal(response.status,302);
       // Reusing a cancelled hour must prevent restoring the original over it.
-      const replacementIds=await bookings.checkout(2,draft([nextRow],'2035-02-01T10:00'));
+      const replacementIds=await paidCheckout(2,draft([nextRow],'2035-02-01T10:00'));
       await assert.rejects(bookings.changeStatus(bookedId,'confirmed','cancelled'),/no longer available/);
       assert.equal((await bookings.invoice(2,bookedId)).status,'cancelled');
       await bookings.changeStatus(replacementIds[0],'cancelled');

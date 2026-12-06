@@ -1,6 +1,6 @@
 <%- include('partials/serviceHeader', { title: 'Checkout' }) %>
-<p>Choose a future appointment for each item. Appointments start on whole hours from 9am and must finish by 6pm. All times are Singapore time (UTC+08:00).</p>
-<p>Each booking is considered paid immediately; no payment is collected. Each appointment receives its own invoice.</p>
+<p>Choose a future appointment for each item. Appointments start on whole hours from 9am, must finish by 6pm, and must be at least 32 minutes away to allow time for payment. All times are Singapore time (UTC+08:00).</p>
+<p>Pay for all selected appointments together by card using Stripe Checkout (test mode). Your appointments remain pending until payment is verified. Each paid appointment receives its own invoice.</p>
 <form action="/checkout" method="post">
   <input type="hidden" name="_csrf" value="<%= csrf %>">
   <input type="hidden" name="token" value="<%= token %>">
@@ -22,7 +22,7 @@
     </fieldset>
   <% } %>
   <p class="fw-bold">Total: $<%= total %></p>
-  <button class="btn btn-success">Confirm bookings &mdash; paid by default</button> <a href="/cart">Back to cart</a>
+  <button class="btn btn-success">Pay by card with Stripe</button> <a href="/cart">Back to cart</a>
 </form>
 <script src="/bookingAvailability.js" defer></script>
 <%- include('partials/serviceFooter') %>

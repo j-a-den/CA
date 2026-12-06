@@ -1,0 +1,23 @@
+<%- include('partials/serviceHeader', { title:'Payment #' + payment.payment_id }) %>
+<p><strong>Status:</strong> <%= payment.payment_status %> &middot; <strong>Total:</strong> SGD $<%= payment.amount %></p>
+<% if (payment.payment_status === 'paid') { %>
+  <div class="alert alert-success">Payment verified. Your paid appointments and invoices are listed below.</div>
+<% } else if (payment.payment_status === 'refunded') { %>
+  <div class="alert alert-info">This payment has been refunded. Your historical invoices remain available.</div>
+<% } else { %>
+  <div class="alert alert-warning">Payment has not been confirmed. If you have just paid, wait briefly and refresh this page. Bookings are confirmed only after Stripe's verified webhook is received.</div>
+  <p>A declined card can be retried in the same Stripe Checkout. Expired appointments must be checked for availability before another attempt.</p>
+  <div class="d-flex flex-wrap gap-2 mb-3">
+    <% const released = payment.bookings.every(row=>row.status==='cancelled'); %>
+    <form method="post" action="/payments/<%= payment.payment_id %>/<%= released ? 'retry' : 'resume' %>"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn btn-primary"><%= released ? 'Retry payment' : 'Continue to Stripe' %></button></form>
+    <% if (!released) { %><form method="post" action="/payments/<%= payment.payment_id %>/cancel" onsubmit="return confirm('Close this unpaid checkout and release all its appointments?')"><input type="hidden" name="_csrf" value="<%= csrf %>"><button class="btn btn-outline-danger">Close unpaid checkout</button></form><% } %>
+    <a class="btn btn-outline-secondary" href="/payments/<%= payment.payment_id %>">Refresh payment status</a>
+  </div>
+<% } %>
+<% if (payment.provider_reference) { %><p><strong>Stripe reference:</strong> <%= payment.provider_reference %></p><% } %>
+<% if (payment.payment_date) { %><p><strong>Paid at (Singapore time):</strong> <%= payment.payment_date %></p><% } %>
+<div class="table-responsive"><table class="table"><thead><tr><th>Booking</th><th>Service / pet</th><th>Appointment (Singapore time)</th><th>Booked price</th><th>Booking status</th><th>Invoice</th></tr></thead><tbody>
+<% for (const booking of payment.bookings) { %><tr><td>#<%= booking.booking_id %></td><td><%= booking.service_name %> / <%= booking.pet_name %></td><td><%= booking.start_at %> to <%= booking.end_at %></td><td>$<%= booking.price %></td><td><%= booking.status %></td><td><% if (payment.payment_date && ['paid','refunded'].includes(payment.payment_status)) { %><a href="/invoices/<%= booking.booking_id %>">View invoice</a><% } else { %>Available after payment<% } %></td></tr><% } %>
+</tbody></table></div>
+<a href="/payments">My payments</a> &middot; <a href="/invoices">My invoices</a>
+<%- include('partials/serviceFooter') %>
