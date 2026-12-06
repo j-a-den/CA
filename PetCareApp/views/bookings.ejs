@@ -1,0 +1,56 @@
+<%- include('partials/serviceHeader', { title: 'My bookings' }) %>
+<p>View your appointments here. All dates and times are shown in Singapore time (UTC+08:00). Booking status is separate from payment status.</p>
+<form action="/bookings" method="get" class="row g-2 align-items-end mb-4">
+  <div class="col-sm-5 col-md-4">
+    <label class="form-label" for="booking-status">Booking status</label>
+    <select class="form-select" id="booking-status" name="status">
+      <option value="" <%= selectedStatus === '' ? 'selected' : '' %>>All statuses</option>
+      <% for (const status of ['confirmed','completed','cancelled']) { %>
+        <option value="<%= status %>" <%= selectedStatus === status ? 'selected' : '' %>><%= status.charAt(0).toUpperCase() + status.slice(1) %></option>
+      <% } %>
+    </select>
+  </div>
+  <div class="col-auto"><button class="btn btn-primary" type="submit">Filter</button></div>
+  <div class="col-auto"><a class="btn btn-outline-secondary" href="/bookings">Reset</a></div>
+</form>
+<% if (selectedStatus === '') { %><p class="text-muted">All statuses includes pending appointments. Use the payment link to check or continue an unpaid checkout.</p><% } %>
+<% const sections = [
+  { id: 'upcoming-bookings', title: 'Upcoming bookings', rows: upcoming, empty: 'No upcoming bookings match your selection.' },
+  { id: 'past-bookings', title: 'Past bookings and history', rows: past, empty: 'No past bookings match your selection.' }
+]; %>
+<% for (const section of sections) { %>
+  <section class="mb-4" aria-labelledby="<%= section.id %>">
+    <h2 class="h4" id="<%= section.id %>"><%= section.title %> <span class="badge text-bg-light"><%= section.rows.length %></span></h2>
+    <% if (section.id === 'past-bookings') { %><p class="text-muted small">Includes completed and cancelled bookings, even when their scheduled date is in the future.</p><% } %>
+    <% if (!section.rows.length) { %>
+      <p><%= section.empty %></p>
+    <% } else { %>
+      <div class="table-responsive">
+        <table class="table table-striped align-middle">
+          <thead><tr><th scope="col">Booking</th><th scope="col">Service</th><th scope="col">Pet</th><th scope="col">Appointment date</th><th scope="col">Time (SGT)</th><th scope="col">Price (SGD)</th><th scope="col">Booking status</th><th scope="col">Details</th></tr></thead>
+          <tbody>
+            <% for (const booking of section.rows) { %>
+              <tr data-booking-id="<%= booking.booking_id %>">
+                <td>#<%= booking.booking_id %></td>
+                <td><%= booking.service_name %></td>
+                <td><%= booking.pet_name %></td>
+                <td><time datetime="<%= booking.start_at.slice(0,10) %>"><%= booking.start_at.slice(0,10) %></time></td>
+                <td><%= booking.start_at.slice(11,16) %> &ndash; <%= booking.end_at.slice(11,16) %></td>
+                <td>$<%= booking.price %></td>
+                <td><span class="badge text-bg-<%= ({pending:'warning',confirmed:'primary',completed:'success',cancelled:'secondary'})[booking.status] || 'dark' %>"><%= booking.status %></span>
+                  <% if (booking.inProgress) { %><span class="badge text-bg-info">In progress</span><% } %>
+                </td>
+                <td>
+                  <% if (booking.invoice_available) { %><a href="/invoices/<%= booking.booking_id %>">View invoice</a><% } %>
+                  <% if (booking.payment_id) { %><a class="d-block" href="/payments/<%= booking.payment_id %>">View payment</a><% } %>
+                </td>
+              </tr>
+            <% } %>
+          </tbody>
+        </table>
+      </div>
+    <% } %>
+  </section>
+<% } %>
+<a href="/services" class="btn btn-outline-primary">Browse services</a>
+<%- include('partials/serviceFooter') %>

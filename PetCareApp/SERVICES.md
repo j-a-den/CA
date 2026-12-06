@@ -97,3 +97,11 @@ Official references:
 - https://docs.stripe.com/webhooks
 - https://docs.stripe.com/testing
 - https://ngrok.com/docs/start
+
+## My Bookings
+
+Customers can open My Bookings from the navigation bar or visit `/bookings`. The page shows their own service and pet names, scheduled appointment date and start/end times in Singapore time, saved booking price, and booking status. The status selector supports All statuses, Confirmed, Completed, and Cancelled. All statuses includes pending appointments, with links to the existing payment details.
+
+Upcoming bookings contains pending/confirmed appointments whose end time has not passed, ordered soonest first. An appointment within its scheduled time has an In progress indicator. Past bookings and history contains appointments that have ended, plus completed/cancelled bookings even if scheduled in the future, ordered most recent first. Reaching the end time moves the appointment into history without changing its stored status.
+
+Invoice links follow the existing rules: verified paid/refunded payments with a payment date, or legacy bookings with NULL payment_id. Unpaid Stripe bookings expose their payment-details link instead. The customer ID always comes from the authenticated session; query-string user IDs cannot change ownership. The page is read-only and requires no database migration. Existing My Payments and My Invoices remain available.

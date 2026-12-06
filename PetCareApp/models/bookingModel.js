@@ -55,6 +55,19 @@ const joined = `SELECT b.*, u.name AS customer_name, p.name AS pet_name, s.name 
 const invoiced = " AND (b.payment_id IS NULL OR (pay.payment_status IN ('paid','refunded') AND pay.payment_date IS NOT NULL))";
 async function invoices(userId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=?' + invoiced + ' ORDER BY b.created_at DESC,b.booking_id DESC', [userId]); return rows; }
 async function invoice(userId, bookingId) { const [rows] = await pool.execute(joined + ' WHERE b.user_id=? AND b.booking_id=?' + invoiced, [userId, id(bookingId)]); return rows[0]; }
+async function customerBookings(userId, status = '') {
+  if (typeof status !== 'string' || !['','confirmed','completed','cancelled'].includes(status)) throw new Error('Choose a valid booking status filter.');
+  const params = [id(userId)];
+  let filter = '';
+  if (status) { filter = ' AND b.status=?'; params.push(status); }
+  const [rows] = await pool.execute(`SELECT b.booking_id,b.start_at,b.end_at,b.price,b.status,b.payment_id,
+    s.name AS service_name,p.name AS pet_name,
+    (b.payment_id IS NULL OR (pay.payment_status IN ('paid','refunded') AND pay.payment_date IS NOT NULL)) AS invoice_available
+    FROM service_booking b JOIN services s ON s.id=b.service_id JOIN pets p ON p.id=b.pets_id
+    LEFT JOIN payments pay ON pay.payment_id=b.payment_id
+    WHERE b.user_id=?${filter} ORDER BY b.start_at,b.booking_id`, params);
+  return rows;
+}
 async function all(filters) {
   const where = [], params = [];
   if (filters.revenue==='1') where.push("(b.payment_id IS NULL OR pay.payment_status='paid')");
@@ -133,4 +146,4 @@ async function dailyRevenue(date) {
     end ? [start, end] : [start]);
   return rows[0];
 }
-module.exports = { checkout, invoices, invoice, all, changeStatus, availability, dailyRevenue };
+module.exports = { checkout, invoices, invoice, customerBookings, all, changeStatus, availability, dailyRevenue };

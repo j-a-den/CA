@@ -5,6 +5,7 @@ const services = require('../controllers/serviceController');
 const cart = require('../controllers/cartController');
 const checkout = require('../controllers/checkoutController');
 const invoices = require('../controllers/invoiceController');
+const bookings = require('../controllers/bookingController');
 const adminServices = require('../controllers/adminServiceController');
 const adminBookings = require('../controllers/adminBookingController');
 const action = handler => async (req, res) => {
@@ -24,6 +25,7 @@ router.get('/checkout/availability', isCustomer, action(checkout.availability));
 router.get('/checkout', isCustomer, action(checkout.show));
 router.post('/checkout', isCustomer, verify, action(checkout.submit));
 router.get('/invoices', isCustomer, action(invoices.index));
+router.get('/bookings', isCustomer, action(bookings.index));
 router.get('/invoices/:bookingId', isCustomer, action(invoices.show));
 router.get('/admin/services', isAdmin, action(adminServices.index));
 router.get('/admin/services/new', isAdmin, action(adminServices.form));
